@@ -8,6 +8,8 @@
 (define-constant ERR_MACHINE_ALREADY_REGISTERED (err u106))
 (define-constant ERR_INVALID_SIGNATURE (err u107))
 (define-constant ERR_BATCH_EXPIRED (err u108))
+(define-constant ERR_BATCH_ALREADY_RECALLED (err u109))
+(define-constant ERR_RECALL_NOT_FOUND (err u110))
 
 (define-data-var contract-owner principal CONTRACT_OWNER)
 (define-data-var next-machine-id uint u1)
@@ -66,6 +68,18 @@
     severity: uint,
     description: (string-ascii 128),
     resolved: bool
+  }
+)
+
+(define-map batch-recalls
+  { batch-id: uint }
+  {
+    recalled-by: principal,
+    recall-block: uint,
+    reason: (string-ascii 256),
+    severity: uint,
+    affected-products: uint,
+    active: bool
   }
 )
 
@@ -242,6 +256,54 @@
   )
 )
 
+(define-public (recall-batch 
+  (batch-id uint) 
+  (reason (string-ascii 256))
+  (severity uint)
+  (affected-products uint)
+)
+  (let (
+    (batch (unwrap! (map-get? batches { batch-id: batch-id }) ERR_BATCH_NOT_FOUND))
+    (machine-id (get machine-id batch))
+    (machine (unwrap! (map-get? machines { machine-id: machine-id }) ERR_MACHINE_NOT_FOUND))
+    (caller tx-sender)
+    (current-block stacks-block-height)
+  )
+    (asserts! (is-eq (get owner machine) caller) ERR_UNAUTHORIZED)
+    (asserts! (is-none (map-get? batch-recalls { batch-id: batch-id })) ERR_BATCH_ALREADY_RECALLED)
+    
+    (map-set batch-recalls
+      { batch-id: batch-id }
+      {
+        recalled-by: caller,
+        recall-block: current-block,
+        reason: reason,
+        severity: severity,
+        affected-products: affected-products,
+        active: true
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (close-recall (batch-id uint))
+  (let (
+    (recall (unwrap! (map-get? batch-recalls { batch-id: batch-id }) ERR_RECALL_NOT_FOUND))
+    (batch (unwrap! (map-get? batches { batch-id: batch-id }) ERR_BATCH_NOT_FOUND))
+    (machine-id (get machine-id batch))
+    (machine (unwrap! (map-get? machines { machine-id: machine-id }) ERR_MACHINE_NOT_FOUND))
+    (caller tx-sender)
+  )
+    (asserts! (is-eq (get owner machine) caller) ERR_UNAUTHORIZED)
+    (map-set batch-recalls
+      { batch-id: batch-id }
+      (merge recall { active: false })
+    )
+    (ok true)
+  )
+)
+
 (define-read-only (get-machine (machine-id uint))
   (map-get? machines { machine-id: machine-id })
 )
@@ -316,6 +378,31 @@
     next-batch-id: (var-get next-batch-id),
     batch-expiry-blocks: (var-get batch-expiry-blocks)
   }
+)
+
+(define-read-only (get-batch-recall (batch-id uint))
+  (map-get? batch-recalls { batch-id: batch-id })
+)
+
+(define-read-only (is-batch-recalled (batch-id uint))
+  (match (map-get? batch-recalls { batch-id: batch-id })
+    recall (get active recall)
+    false
+  )
+)
+
+(define-read-only (get-recall-info (batch-id uint))
+  (match (map-get? batch-recalls { batch-id: batch-id })
+    recall 
+    (some {
+      recalled-by: (get recalled-by recall),
+      recall-block: (get recall-block recall),
+      severity: (get severity recall),
+      affected-products: (get affected-products recall),
+      active: (get active recall)
+    })
+    none
+  )
 )
 
 (define-private (validate-signature (batch-id uint) (signature (buff 65)) (public-key (buff 33)))
